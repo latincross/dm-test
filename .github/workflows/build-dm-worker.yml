@@ -1,0 +1,77 @@
+name: Build dm-worker (v8.5.7 + schema-tracker patch)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  TIFLOW_VERSION: v8.5.7
+  GO_VERSION: "1.25.10"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout dm-test (patch repo)
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y make gcc
+
+      - name: Clone tiflow ${{ env.TIFLOW_VERSION }}
+        run: |
+          git clone --depth 1 --branch ${{ env.TIFLOW_VERSION }} \
+            https://github.com/pingcap/tiflow.git tiflow
+          cd tiflow
+          echo "Tiflow commit: $(git rev-parse HEAD)"
+
+      - name: Apply schema-tracker patch
+        run: |
+          cd tiflow
+          patch -p1 < ../patches/tracker.go.patch
+          echo "--- Patch applied successfully ---"
+          # Verify the fix is in place
+          grep -n "fixedSQLMode" dm/pkg/schema/tracker.go | head -10
+          echo "--- Remaining DefaultSQLMode in function (should be 0) ---"
+          sed -n '1050,1065p' dm/pkg/schema/tracker.go | grep -c "DefaultSQLMode" || true
+
+      - name: Build dm-worker
+        run: |
+          cd tiflow
+          make dm-worker
+          ls -lh bin/dm-worker
+          file bin/dm-worker
+
+      - name: Package artifacts
+        run: |
+          mkdir -p dist
+          cp tiflow/bin/dm-worker dist/dm-worker
+          cp patches/tracker.go.patch dist/tracker.go.patch
+          cp patches/tracker.go dist/tracker.go.patched
+          cd dist
+          sha256sum dm-worker > dm-worker.sha256
+          tar czf dm-worker-v8.5.7-schema-tracker-patch-linux-amd64.tar.gz \
+            dm-worker tracker.go.patch tracker.go.patched dm-worker.sha256
+          ls -lh
+
+      - name: Upload dm-worker binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: dm-worker-v8.5.7-patched
+          path: dist/dm-worker
+          if-no-files-found: error
+
+      - name: Upload full package
+        uses: actions/upload-artifact@v4
+        with:
+          name: dm-worker-v8.5.7-patched-full
+          path: dist/dm-worker-v8.5.7-schema-tracker-patch-linux-amd64.tar.gz
+          if-no-files-found: error
